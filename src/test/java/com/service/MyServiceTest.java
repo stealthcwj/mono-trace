@@ -14,7 +14,8 @@ class MyServiceTest {
 
   @Test
   void monoTest() throws InterruptedException {
-    myService.doMyJob();
+    myService.doMyJob("1");
+    myService.doMyJob("2");
     Thread.sleep(2000L);
   }
 }

@@ -1,13 +1,16 @@
 package com.service.impl;
 
 import com.service.IMyService;
-import io.micrometer.tracing.Tracer;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
+import java.util.Date;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 
 @Slf4j
@@ -19,29 +22,55 @@ public class MyServiceImpl implements IMyService {
   private WebClient myWebClient;
 
   @Autowired
-  Tracer tracer;
+  ObservationRegistry observationRegistry;
 
-  @Autowired
   @Override
-  public void doMyJob() {
-    String userId = "is me";
-    MDC.put("userId", userId);
+  public void doMyJob(String id) {
+    String userId = "is me " + id;
 
-    tracer.startScopedSpan("doMyJob");
+    Observation observation = Observation.createNotStarted("doMyJob", observationRegistry)
+        .start();
 
     log.info("Starting soon");
 
-    Mono<String> b =
+    Mono<Void> pipeline =
         webGetString("AAA111")
             .flatMap(c -> webGetString("AAA222"))
-            .thenReturn("Hello World!");
+            .then(getString("AAA333"))
+            .then()
+            .doOnError(e -> {
+              observation.error(e);
+              log.error("Pipeline failed", e);
+            })
+            .doFinally(sig -> observation.stop());
 
-    b.then(getString("AAA333"))
-        .then(Mono.just("HELLO"));
+    try (Observation.Scope scope = observation.openScope()) {
+      Disposable a = withUserId(pipeline)
+          .contextWrite(ctx -> ctx.put("userId", userId))
+          .contextCapture()
+          .doFinally(sig -> {
+            log.info("clearing userId");
+//            MDC.remove("userId");
+          })
+          .subscribe();
 
-    log.info("Ending soon");
+      while (!a.isDisposed()) {
+        Thread.sleep(1000L);
+      }
 
-    b.contextCapture().subscribe();
+    } catch (InterruptedException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  private <T> Mono<T> withUserId(Mono<T> mono) {
+    return mono
+        .doOnEach(signal -> {
+          String userId = signal.getContextView().getOrDefault("userId", null);
+          if (userId != null) {
+            MDC.put("userId", userId);  // runs on reactor thread for every signal
+          }
+        });
   }
 
   public Mono<String> getString(String msg) {
