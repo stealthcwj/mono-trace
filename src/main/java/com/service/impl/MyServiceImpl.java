@@ -1,9 +1,9 @@
 package com.service.impl;
 
+import brave.baggage.BaggageField;
 import com.service.IMyService;
-import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
-import java.util.Date;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,12 +24,11 @@ public class MyServiceImpl implements IMyService {
   @Autowired
   ObservationRegistry observationRegistry;
 
-  @Override
-  public void doMyJob(String id) {
-    String userId = "is me " + id;
+  static String userIdKey = "userId";
 
-    Observation observation = Observation.createNotStarted("doMyJob", observationRegistry)
-        .start();
+  @Override
+  public void doMyJob(String id) throws InterruptedException {
+    String userId = "is me " + id;
 
     log.info("Starting soon");
 
@@ -39,36 +38,36 @@ public class MyServiceImpl implements IMyService {
             .then(getString("AAA333"))
             .then()
             .doOnError(e -> {
-              observation.error(e);
+              observationRegistry.getCurrentObservation().error(e);
               log.error("Pipeline failed", e);
             })
-            .doFinally(sig -> observation.stop());
+//            .doFinally(sig -> observation.stop())
+            ;
 
-    try (Observation.Scope scope = observation.openScope()) {
-      Disposable a = withUserId(pipeline)
-          .contextWrite(ctx -> ctx.put("userId", userId))
-          .contextCapture()
-          .doFinally(sig -> {
-            log.info("clearing userId");
-//            MDC.remove("userId");
-          })
-          .subscribe();
+    Optional.ofNullable(BaggageField.getByName("myUserId"))
+        .ifPresent(bag -> bag.updateValue(userId));
+//      BaggageField.getByName("userId3").updateValue(userId);
 
-      while (!a.isDisposed()) {
-        Thread.sleep(1000L);
-      }
+    Disposable a = withUserId(pipeline)
+        .contextWrite(ctx -> ctx.put(userIdKey, userId))
+        .doFinally(sig -> {
+          log.info("clearing userId");
+//            MDC.remove(userIdKey);
+        })
+        .contextCapture()
+        .subscribe();
 
-    } catch (InterruptedException e) {
-      throw new RuntimeException(e);
+    while (!a.isDisposed()) {
+      Thread.sleep(1000L);
     }
   }
 
   private <T> Mono<T> withUserId(Mono<T> mono) {
     return mono
         .doOnEach(signal -> {
-          String userId = signal.getContextView().getOrDefault("userId", null);
+          String userId = signal.getContextView().getOrDefault(userIdKey, null);
           if (userId != null) {
-            MDC.put("userId", userId);  // runs on reactor thread for every signal
+            MDC.put(userIdKey, userId);  // runs on reactor thread for every signal
           }
         });
   }
